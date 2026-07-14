@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+dist/
+
+# Node
+node_modules/
+dist/
+
+# ML model (generated)
+ml/model.pkl
+
+# OS
+.DS_Store
+*.swp
