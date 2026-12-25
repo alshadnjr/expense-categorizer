@@ -1,17 +1,17 @@
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
-*.egg-info/
-dist/
+venv/
+.pytest_cache/
+*.pkl
 
 # Node
 node_modules/
-dist/
+client/dist/
+client/.vite/
 
-# ML model (generated)
-ml/model.pkl
-
-# OS
+# Logs / OS
+dev.log
+*.log
 .DS_Store
-*.swp
