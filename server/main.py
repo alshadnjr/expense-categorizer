@@ -2,21 +2,34 @@ import os
 import io
 import csv
 from contextlib import asynccontextmanager
-from typing import List
+from typing import List, Literal, get_args
 
 import joblib
 import numpy as np
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+
+from corrections import ConflictingCorrections, CorrectionStore, merchant_key
 
 MODEL_PATH = os.path.join(os.path.dirname(__file__), "..", "ml", "model.pkl")
 MAX_CSV_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_CSV_ROWS = 5000
+MAX_CORRECTIONS = 5000
 EMPTY_CATEGORY = "Other"
+# Below this, tests on unseen merchants show too many mistakes to accept silently
+REVIEW_THRESHOLD = 0.7
+DEFAULT_CORRECTIONS_DB = os.path.join(os.path.dirname(__file__), "data", "corrections.db")
+RESULT_FIELDS = ["predicted_category", "confidence", "source", "needs_review"]
+
+Category = Literal[
+    "Food", "Rent", "Transport", "Subscriptions", "Shopping",
+    "Utilities", "Entertainment", "Health", "Income", "Other",
+]
 
 pipeline = None
+store: CorrectionStore | None = None
 
 
 class CategorizeInput(BaseModel):
@@ -24,21 +37,35 @@ class CategorizeInput(BaseModel):
     descriptions: List[str] | None = None
 
 
-class PredictionOut(BaseModel):
-    description: str
-    predicted_category: str
-    confidence: float
+class CorrectionIn(BaseModel):
+    description: str = Field(max_length=500)
+    category: Category
+
+    @field_validator("description")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Description must not be empty")
+        return value
+
+
+class CorrectionsInput(BaseModel):
+    items: List[CorrectionIn] = Field(min_length=1, max_length=MAX_CORRECTIONS)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global pipeline
+    global pipeline, store
     if not os.path.isfile(MODEL_PATH):
         raise RuntimeError(
             f"Model file not found at {MODEL_PATH}. "
             "Train it first by running: cd ml && python3 train_model.py"
         )
     pipeline = joblib.load(MODEL_PATH)
+    unknown = set(pipeline.named_steps["clf"].classes_) - set(get_args(Category))
+    if unknown:
+        raise RuntimeError(f"Model predicts categories the API does not know: {sorted(unknown)}")
+    store = CorrectionStore(os.environ.get("CORRECTIONS_DB", DEFAULT_CORRECTIONS_DB))
     print(f"Model loaded from {MODEL_PATH}")
     print(f"Classes: {pipeline.named_steps['clf'].classes_}")
     yield
@@ -62,35 +89,37 @@ def predict(descriptions: List[str]):
             detail="Model is not loaded. Run 'cd ml && python3 train_model.py' and restart the server.",
         )
 
+    learned = store.as_lookup()
     results = [None] * len(descriptions)
-    non_empty_indices = []
-    non_empty_texts = []
+    for_model = []
 
     for i, raw in enumerate(descriptions):
-        text = "" if raw is None else str(raw).strip()
+        text = (raw or "").strip()
         if not text:
-            results[i] = {
-                "description": "" if raw is None else str(raw),
-                "predicted_category": EMPTY_CATEGORY,
-                "confidence": 0.0,
-            }
+            results[i] = make_result(raw or "", EMPTY_CATEGORY, 0.0, "empty")
+        elif category := learned.get(merchant_key(text)):
+            results[i] = make_result(raw, category, 1.0, "learned")
         else:
-            non_empty_indices.append(i)
-            non_empty_texts.append(text)
+            for_model.append((i, text))
 
-    if non_empty_texts:
-        probs = pipeline.predict_proba(non_empty_texts)
-        pred_indices = np.argmax(probs, axis=1)
+    if for_model:
+        probs = pipeline.predict_proba([text for _, text in for_model])
         classes = pipeline.named_steps["clf"].classes_
-        for offset, orig_idx in enumerate(non_empty_indices):
-            cls_idx = pred_indices[offset]
-            results[orig_idx] = {
-                "description": descriptions[orig_idx],
-                "predicted_category": str(classes[cls_idx]),
-                "confidence": float(probs[offset][cls_idx]),
-            }
+        for (i, _), row in zip(for_model, probs):
+            best = int(np.argmax(row))
+            results[i] = make_result(descriptions[i], str(classes[best]), float(row[best]), "model")
 
     return results
+
+
+def make_result(description, category, confidence, source):
+    return {
+        "description": description,
+        "predicted_category": category,
+        "confidence": confidence,
+        "source": source,
+        "needs_review": confidence < REVIEW_THRESHOLD,
+    }
 
 
 @app.post("/categorize")
@@ -148,14 +177,19 @@ async def categorize_csv(file: UploadFile = File(...)):
     predictions = predict(descriptions)
 
     out_buf = io.StringIO()
-    fieldnames = list(reader.fieldnames) + ["predicted_category", "confidence"]
-    writer = csv.DictWriter(out_buf, fieldnames=fieldnames)
+    fieldnames = [name for name in reader.fieldnames if name not in RESULT_FIELDS] + RESULT_FIELDS
+    # Rows with more columns than the header carry extras that have no name
+    writer = csv.DictWriter(out_buf, fieldnames=fieldnames, extrasaction="ignore", lineterminator="\n")
     writer.writeheader()
 
     for row, pred in zip(rows, predictions):
-        row["predicted_category"] = pred["predicted_category"]
-        row["confidence"] = f"{pred['confidence']:.4f}"
-        writer.writerow(row)
+        writer.writerow({
+            **row,
+            "predicted_category": pred["predicted_category"],
+            "confidence": f"{pred['confidence']:.4f}",
+            "source": pred["source"],
+            "needs_review": str(pred["needs_review"]).lower(),
+        })
 
     out_buf.seek(0)
     return StreamingResponse(
@@ -163,6 +197,27 @@ async def categorize_csv(file: UploadFile = File(...)):
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=categorized_transactions.csv"},
     )
+
+
+@app.get("/corrections")
+def list_corrections():
+    return store.all()
+
+
+@app.post("/corrections")
+def save_corrections(body: CorrectionsInput):
+    try:
+        saved = store.save([(item.description, item.category) for item in body.items])
+    except ConflictingCorrections as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    return {"saved": saved}
+
+
+@app.delete("/corrections/{correction_id}", status_code=204)
+def delete_correction(correction_id: int):
+    if not store.delete(correction_id):
+        raise HTTPException(status_code=404, detail="Correction not found")
+
 
 @app.get("/health")
 def health():

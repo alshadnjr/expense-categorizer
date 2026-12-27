@@ -30,6 +30,18 @@ jobs:
           pytest -v ml/tests
           pytest -v server/tests
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run browser tests against the real server and model
+        working-directory: client
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
   frontend:
     runs-on: ubuntu-latest
     steps:
@@ -51,7 +63,7 @@ jobs:
 
       - name: Run client tests
         working-directory: client
-        run: node --test "tests/*.test.js"
+        run: npm test
 
       - name: Build client
         working-directory: client

@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react'
+import { categorizeFile } from './lib/api'
 
 export default function UploadZone({ onResult }) {
   const [dragOver, setDragOver] = useState(false)
@@ -7,44 +8,20 @@ export default function UploadZone({ onResult }) {
   const inputRef = useRef(null)
 
   async function handleFile(file) {
-    if (!file || !file.name.endsWith('.csv')) {
+    if (!file || !file.name.toLowerCase().endsWith('.csv')) {
       setError('Please select a CSV file')
       return
     }
     setLoading(true)
     setError(null)
 
-    const form = new FormData()
-    form.append('file', file)
-
     try {
-      const res = await fetch('/categorize-csv', { method: 'POST', body: form })
-      if (!res.ok) {
-        const text = await res.text()
-        throw new Error(text || `Server error ${res.status}`)
-      }
-      const csvText = await res.text()
-      const rows = parseCSV(csvText)
-      onResult(rows)
+      onResult(await categorizeFile(file))
     } catch (e) {
       setError(e.message)
     } finally {
       setLoading(false)
     }
-  }
-
-  function parseCSV(text) {
-    const lines = text.trim().split('\n')
-    if (lines.length < 2) return []
-    const headers = lines[0].split(',').map(h => h.trim())
-    const rows = []
-    for (let i = 1; i < lines.length; i++) {
-      const vals = lines[i].split(',').map(v => v.trim())
-      const row = {}
-      headers.forEach((h, j) => { row[h] = vals[j] || '' })
-      rows.push(row)
-    }
-    return rows
   }
 
   function handleDrop(e) {
@@ -59,6 +36,12 @@ export default function UploadZone({ onResult }) {
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
       onClick={() => inputRef.current?.click()}
+      onKeyDown={e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputRef.current?.click() }
+      }}
+      role="button"
+      tabIndex={0}
+      aria-label="Upload a CSV file"
       className={`border-2 border-dashed rounded-xl p-10 text-center cursor-pointer transition-colors ${
         dragOver ? 'border-emerald-400 bg-emerald-950/30' : 'border-gray-700 hover:border-gray-500'
       }`}
@@ -68,7 +51,8 @@ export default function UploadZone({ onResult }) {
         type="file"
         accept=".csv"
         className="hidden"
-        onChange={e => handleFile(e.target.files[0])}
+        onClick={e => e.stopPropagation()}
+        onChange={e => { handleFile(e.target.files[0]); e.target.value = '' }}
       />
 
       {loading ? (
@@ -84,7 +68,7 @@ export default function UploadZone({ onResult }) {
         </>
       )}
 
-      {error && <p className="text-red-400 text-sm mt-3">{error}</p>}
+      {error && <p role="alert" className="text-red-400 text-sm mt-3">{error}</p>}
     </div>
   )
 }

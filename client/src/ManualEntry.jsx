@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import { categorizeOne } from './lib/api'
 
-export default function ManualEntry({ onAdd, categories }) {
+export default function ManualEntry({ onAdd }) {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -15,13 +16,7 @@ export default function ManualEntry({ onAdd, categories }) {
     setResult(null)
 
     try {
-      const res = await fetch('/categorize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ description: input.trim() }),
-      })
-      if (!res.ok) throw new Error(await res.text())
-      const data = await res.json()
+      const data = await categorizeOne(input.trim())
       setResult(data)
       onAdd(data)
     } catch (e) {
@@ -37,6 +32,8 @@ export default function ManualEntry({ onAdd, categories }) {
       <form onSubmit={handleSubmit} className="flex gap-3">
         <input
           type="text"
+          aria-label="Transaction description"
+          maxLength={500}
           value={input}
           onChange={e => setInput(e.target.value)}
           placeholder="e.g. NETFLIX.COM, UBER TRIP 8842..."
@@ -66,10 +63,10 @@ export default function ManualEntry({ onAdd, categories }) {
             <p className="text-sm text-gray-400">"{result.description}"</p>
             <div className="flex items-center gap-3 mt-1">
               <span className="bg-emerald-900/50 text-emerald-400 text-xs px-2.5 py-0.5 rounded-full font-medium">
-                {result.predicted_category}
+                {result.category}
               </span>
               <span className="text-xs text-gray-500">
-                {(result.confidence * 100).toFixed(1)}% confidence
+                {result.source === 'learned' ? 'Learned from you' : `${(result.confidence * 100).toFixed(1)}% confidence`}
               </span>
             </div>
           </div>
