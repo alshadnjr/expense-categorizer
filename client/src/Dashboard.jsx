@@ -1,6 +1,6 @@
-import { useMemo } from 'react'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend, CategoryScale, LinearScale, BarElement } from 'chart.js'
 import { Doughnut, Bar } from 'react-chartjs-2'
+import { summarize } from './lib/summary'
 
 ChartJS.register(ArcElement, Tooltip, Legend, CategoryScale, LinearScale, BarElement)
 
@@ -17,31 +17,8 @@ const CATEGORY_COLORS = {
   Other: '#6b7280',
 }
 
-export default function Dashboard({ transactions, corrections }) {
-  const data = useMemo(() => {
-    const cats = {}
-    let totalSpend = 0
-    const byMonth = {}
-
-    transactions.forEach((t, i) => {
-      const cat = corrections[i] || t.predicted_category
-      const amt = parseFloat((t.amount || '').replace(/[$,]/g, ''))
-      if (isNaN(amt)) return
-
-      if (cat !== 'Income') {
-        cats[cat] = (cats[cat] || 0) + amt
-        totalSpend += amt
-      }
-
-      if (t.date) {
-        const month = t.date.slice(0, 7)
-        byMonth[month] = byMonth[month] || {}
-        byMonth[month][cat] = (byMonth[month][cat] || 0) + amt
-      }
-    })
-
-    return { byCategory: cats, totalSpend, byMonth }
-  }, [transactions, corrections])
+export default function Dashboard({ transactions }) {
+  const data = summarize(transactions)
 
   if (Object.keys(data.byCategory).length === 0) return null
 
@@ -59,9 +36,7 @@ export default function Dashboard({ transactions, corrections }) {
     labels: monthKeys,
     datasets: [{
       label: 'Spending',
-      data: monthKeys.map(m =>
-        Object.values(data.byMonth[m]).reduce((a, b) => a + b, 0)
-      ),
+      data: monthKeys.map(m => data.byMonth[m]),
       backgroundColor: '#10b981',
       borderRadius: 4,
     }]
@@ -71,7 +46,7 @@ export default function Dashboard({ transactions, corrections }) {
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <div className="bg-gray-900 rounded-xl border border-gray-800 p-4">
         <h3 className="text-xs uppercase tracking-wider text-gray-500 font-semibold mb-1">Total Spend</h3>
-        <p className="text-2xl font-bold text-gray-100">${data.totalSpend.toFixed(2)}</p>
+        <p className="text-2xl font-bold text-gray-100">${data.total.toFixed(2)}</p>
         <p className="text-xs text-gray-500 mt-1">{transactions.length} transactions</p>
       </div>
 

@@ -32,3 +32,36 @@ Branch: `chore/pro-readme`
 - **CSV quoted-field edge cases:** Frontend `parseCSV` splits on `,` naively; not tested with quoted commas.
 - **CI badge rendering:** Will reflect live status once PR is pushed and GitHub Actions runs on `main`/PR.
 - **Favicon 404:** Minor browser console 404 for `/favicon.ico` (no UI change made without `DESIGN.md`).
+
+---
+
+# Learning from corrections
+
+Branch: `feat/learn-from-corrections`
+
+## Changes
+
+- Corrections are saved per merchant in SQLite and applied to later transactions.
+- Results below 0.7 confidence are flagged for review. The threshold was chosen from the unseen-merchant evaluation.
+- Evaluation is now grouped by merchant, and the README reports that number instead of 90.62%.
+- New features and regularisation for the model: 55.9% to 62.0% on unseen merchants with the same folds.
+
+## Bugs fixed
+
+- "Save Corrections" only wrote to the browser console.
+- Adding a manual entry moved unsaved corrections to a different row.
+- "Spending by Month" counted salary as spending.
+- A CSV row with more columns than the header caused a server error.
+- Quoted commas in a CSV broke the table.
+- Uploading an already categorized file produced duplicate columns.
+
+## Checked
+
+- `pytest ml/tests` (14) and `pytest server/tests` (25), `npm test` (3), Playwright (2) against the real server and model.
+- Demo re-recorded from the running app.
+
+## Unverified
+
+- Accuracy on real bank statements.
+- Whether retraining with `--corrections` improves results on real data.
+- The threshold and the model settings were chosen on the same synthetic data they are reported on, so the figures may be slightly optimistic.

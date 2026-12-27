@@ -5,6 +5,7 @@ __pycache__/
 venv/
 .pytest_cache/
 *.pkl
+server/data/
 
 # Node
 node_modules/
@@ -15,3 +16,5 @@ client/.vite/
 dev.log
 *.log
 .DS_Store
+test-results/
+playwright-report/

@@ -1,8 +1,10 @@
-import { useState, useCallback } from 'react'
+import { useState } from 'react'
 import UploadZone from './UploadZone'
 import ResultsTable from './ResultsTable'
 import Dashboard from './Dashboard'
 import ManualEntry from './ManualEntry'
+import LearnedMerchants from './LearnedMerchants'
+import { categorizeMany, saveCorrections } from './lib/api'
 
 
 const CATEGORIES = [
@@ -10,32 +12,69 @@ const CATEGORIES = [
   'Utilities', 'Entertainment', 'Health', 'Income', 'Other',
 ]
 
+let nextId = 1
+const withId = transaction => ({ ...transaction, id: nextId++ })
+
 export default function App() {
   const [transactions, setTransactions] = useState([])
   const [activeTab, setActiveTab] = useState('upload')
-  const [corrections, setCorrections] = useState({})
+  const [edits, setEdits] = useState({})
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState(null)
+  const [learnedVersion, setLearnedVersion] = useState(0)
 
-  const handleCsvResult = useCallback((rows) => {
-    setTransactions(rows)
-    setCorrections({})
-  }, [])
+  const editCount = Object.keys(edits).length
 
-  const handleCorrection = useCallback((index, newCategory) => {
-    setCorrections(prev => ({ ...prev, [index]: newCategory }))
-  }, [])
+  function handleCsvResult(rows) {
+    setTransactions(rows.map(withId))
+    setEdits({})
+    setMessage(null)
+  }
 
-  const handleSaveCorrections = useCallback(() => {
-    console.log('Corrections saved:', corrections)
-    const updated = transactions.map((t, i) => ({
-      ...t,
-      predicted_category: corrections[i] || t.predicted_category,
-    }))
-    console.log('Updated transactions:', updated)
-  }, [corrections, transactions])
+  function handleEdit(id, category) {
+    setEdits(prev => ({ ...prev, [id]: category }))
+    setMessage(null)
+  }
 
-  const handleManualAdd = useCallback((result) => {
-    setTransactions(prev => [result, ...prev])
-  }, [])
+  async function handleSave() {
+    setSaving(true)
+    setMessage(null)
+    let saved = 0
+    try {
+      // Rows without a description have no merchant to learn from
+      const teachable = transactions.filter(t => edits[t.id] && t.description?.trim())
+      let refreshed = null
+      if (teachable.length > 0) {
+        ({ saved } = await saveCorrections(
+          teachable.map(t => ({ description: t.description, category: edits[t.id] }))
+        ))
+        setLearnedVersion(v => v + 1)
+        refreshed = await categorizeMany(transactions.map(t => t.description || ''))
+      }
+
+      let alsoUpdated = 0
+      setTransactions(transactions.map((t, i) => {
+        const fresh = refreshed?.[i]
+        if (fresh?.source === 'learned') {
+          if (!edits[t.id] && t.source !== 'learned') alsoUpdated++
+          return { ...t, ...fresh }
+        }
+        if (edits[t.id]) return { ...t, category: edits[t.id], source: 'manual', needsReview: false }
+        return t
+      }))
+      setEdits({})
+      setMessage({
+        text: `Saved. ${plural(saved, 'merchant')} learned` +
+          (alsoUpdated ? `, ${plural(alsoUpdated, 'more transaction')} updated.` : '.'),
+      })
+    } catch (e) {
+      setMessage({ error: true, text: `${saved ? 'Learned, but the table was not refreshed' : 'Not saved'}: ${e.message}` })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const current = transactions.map(t => ({ ...t, category: edits[t.id] || t.category }))
 
   return (
     <div className="min-h-screen bg-gray-950 text-gray-100">
@@ -73,30 +112,38 @@ export default function App() {
         )}
 
         {activeTab === 'manual' && (
-          <ManualEntry onAdd={handleManualAdd} categories={CATEGORIES} />
+          <ManualEntry onAdd={t => setTransactions(prev => [withId(t), ...prev])} />
         )}
 
         {transactions.length > 0 && (
           <>
             <ResultsTable
               transactions={transactions}
-              corrections={corrections}
-              onCorrection={handleCorrection}
+              edits={edits}
+              onEdit={handleEdit}
               categories={CATEGORIES}
             />
 
-            {Object.keys(corrections).length > 0 && (
-              <div className="flex justify-center">
-                <button
-                  onClick={handleSaveCorrections}
-                  className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors"
-                >
-                  Save Corrections ({Object.keys(corrections).length})
-                </button>
+            {(editCount > 0 || message) && (
+              <div className="flex flex-wrap items-center justify-center gap-4">
+                {message && (
+                  <p role={message.error ? 'alert' : 'status'} className={`text-sm ${message.error ? 'text-red-400' : 'text-emerald-400'}`}>
+                    {message.text}
+                  </p>
+                )}
+                {editCount > 0 && (
+                  <button
+                    onClick={handleSave}
+                    disabled={saving}
+                    className="bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors"
+                  >
+                    {saving ? 'Saving...' : `Save and learn (${editCount})`}
+                  </button>
+                )}
               </div>
             )}
 
-            <Dashboard transactions={transactions} corrections={corrections} />
+            <Dashboard transactions={current} />
           </>
         )}
 
@@ -107,7 +154,13 @@ export default function App() {
             <p className="text-sm mt-1">CSV should have a <code className="text-emerald-400">description</code> column</p>
           </div>
         )}
+
+        <LearnedMerchants version={learnedVersion} />
       </main>
     </div>
   )
+}
+
+function plural(count, noun) {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`
 }
